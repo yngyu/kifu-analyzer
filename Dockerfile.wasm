@@ -52,7 +52,15 @@ COPY --from=wasm-builder /out/engine/ ./packages/web/public/engine/
 COPY --from=eval-fetcher /out/eval/mini/ ./packages/web/public/eval/mini/
 
 RUN pnpm --filter @kifu-analyzer/shared build \
-    && VITE_ENGINE_MODE=wasm pnpm --filter @kifu-analyzer/web build
+    && VITE_ENGINE_MODE=wasm pnpm --filter @kifu-analyzer/web build \
+    && rm -f /app/packages/web/dist/engine/.*.cmd \
+             /app/packages/web/dist/eval/mini/banner.png \
+             /app/packages/web/dist/eval/mini/eval_options.txt \
+             /app/packages/web/dist/eval/mini/tag.json
+
+# Export target for Cloudflare Pages (`--target pages-export --output type=local,dest=...`)
+FROM scratch AS pages-export
+COPY --from=web-builder /app/packages/web/dist /
 
 # 4. Serve static files with COOP/COEP headers for SharedArrayBuffer (WASM pthreads)
 FROM nginx:alpine AS runtime
