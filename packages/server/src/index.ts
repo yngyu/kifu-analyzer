@@ -23,6 +23,14 @@ const MIME_TYPES: Record<string, string> = {
   '.txt': 'text/plain; charset=utf-8',
 };
 
+function parseRequestUrl(req: http.IncomingMessage): URL | null {
+  try {
+    return new URL(req.url ?? '/', 'http://localhost');
+  } catch {
+    return null;
+  }
+}
+
 function sendJson(
   res: http.ServerResponse,
   statusCode: number,
@@ -109,6 +117,11 @@ function serveStaticFile(
   }
 
   const stream = fs.createReadStream(filePath);
+  res.on('close', () => {
+    if (!res.writableEnded) {
+      stream.destroy();
+    }
+  });
   stream.on('error', () => {
     if (!res.headersSent) {
       res.writeHead(500);
@@ -123,7 +136,12 @@ const sessions = new UsiSessionManager(config);
 
 const server = http.createServer((req, res) => {
   const method = req.method ?? 'GET';
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const url = parseRequestUrl(req);
+  if (!url) {
+    res.writeHead(400);
+    res.end('Bad Request');
+    return;
+  }
 
   if (url.pathname === '/healthz') {
     const engineExists = fs.existsSync(config.engineBin);
@@ -169,7 +187,12 @@ const wss = new WebSocketServer({
 });
 
 server.on('upgrade', (req, socket, head) => {
-  const url = new URL(req.url ?? '/', `http://${req.headers.host ?? 'localhost'}`);
+  const url = parseRequestUrl(req);
+  if (!url) {
+    socket.write('HTTP/1.1 400 Bad Request\r\n\r\n');
+    socket.destroy();
+    return;
+  }
   if (url.pathname !== '/api/usi') {
     socket.write('HTTP/1.1 404 Not Found\r\n\r\n');
     socket.destroy();

@@ -16,6 +16,7 @@ interface MoveListPanelProps {
   currentNode: ImmutableNode;
   analysisMap: Map<ImmutableNode, PlyAnalysis>;
   blackName?: string;
+  isBatchRunning?: boolean;
   onGotoPly: (ply: number) => void;
   onGoFirst: () => void;
   onGoBack: () => void;
@@ -30,6 +31,7 @@ export function MoveListPanel({
   currentNode,
   analysisMap,
   blackName = '先手',
+  isBatchRunning = false,
   onGotoPly,
   onGoFirst,
   onGoBack,
@@ -60,8 +62,9 @@ export function MoveListPanel({
           <button
             type="button"
             onClick={onRemoveCurrentMove}
+            disabled={isBatchRunning}
             title="この分岐手以降を削除"
-            className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-950/70"
+            className="flex items-center gap-1 rounded px-2 py-0.5 text-[11px] text-rose-300 hover:bg-rose-950/70 disabled:opacity-45"
           >
             <Trash2 className="h-3 w-3" />
             分岐削除

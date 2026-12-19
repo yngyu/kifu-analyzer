@@ -16,6 +16,13 @@ interface ActiveSession {
   closed: boolean;
 }
 
+function decodeWsRawData(data: RawData): string {
+  if (typeof data === 'string') return data;
+  if (Buffer.isBuffer(data)) return data.toString('utf8');
+  if (Array.isArray(data)) return Buffer.concat(data).toString('utf8');
+  return Buffer.from(data).toString('utf8');
+}
+
 export class UsiSessionManager {
   private readonly sessions = new Set<ActiveSession>();
   private readonly config: ServerConfig;
@@ -135,7 +142,7 @@ export class UsiSessionManager {
     ws.on('message', (data: RawData) => {
       if (session.closed) return;
 
-      const text = typeof data === 'string' ? data : data.toString('utf8');
+      const text = decodeWsRawData(data);
       const msg = parseClientWsMessage(text);
       if (!msg) {
         this.sendJson(ws, {
@@ -150,7 +157,9 @@ export class UsiSessionManager {
         return;
       }
 
-      resetIdleTimer();
+      if (!session.runningSearch) {
+        resetIdleTimer();
+      }
 
       if (!engine.ready) {
         this.sendJson(ws, {
@@ -162,13 +171,29 @@ export class UsiSessionManager {
       }
 
       if (msg.type === 'stop') {
+        const cancelled = session.pendingSearch;
         session.pendingSearch = null;
+        if (cancelled) {
+          this.sendJson(ws, {
+            type: 'error',
+            id: cancelled.id,
+            message: 'Search cancelled',
+          });
+        }
         void engine.stop();
         return;
       }
 
       if (msg.type === 'search') {
+        const superseded = session.pendingSearch;
         session.pendingSearch = msg;
+        if (superseded) {
+          this.sendJson(ws, {
+            type: 'error',
+            id: superseded.id,
+            message: 'Search superseded',
+          });
+        }
         if (session.runningSearch) {
           void engine.stop();
         } else {
@@ -202,6 +227,9 @@ export class UsiSessionManager {
       })
       .then((info) => {
         if (session.closed) return;
+        if (!session.runningSearch) {
+          resetIdleTimer();
+        }
         this.sendJson(ws, {
           type: 'ready',
           name: info.name || 'YaneuraOu',

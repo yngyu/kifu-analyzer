@@ -92,6 +92,10 @@ export function sanitizeUsiPosition(raw: string): string | null {
     return null;
   }
 
+  if (moveIdx >= tokens.length) {
+    return null;
+  }
+
   for (let i = moveIdx; i < tokens.length; i++) {
     if (!USI_MOVE_TOKEN_RE.test(tokens[i])) {
       return null;

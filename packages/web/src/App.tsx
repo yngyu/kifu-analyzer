@@ -115,6 +115,7 @@ export function App() {
         setKifuError(`棋譜の読み込みに失敗しました: ${parsed.message}`);
         return false;
       }
+      void engine.stopExploration();
       void engine.stopBatchAnalysis();
       engine.clearAnalysis();
       recordRef.current = parsed;
@@ -234,6 +235,7 @@ export function App() {
   );
 
   const handleRemoveCurrentMove = useCallback(() => {
+    if (engine.batchProgress.running) return;
     if (recordRef.current.removeCurrentMove()) {
       engine.pruneAnalysis(recordRef.current);
       bump();
@@ -242,6 +244,7 @@ export function App() {
 
   const handleBoardMove = useCallback(
     (move: Move) => {
+      if (engine.batchProgress.running) return;
       const cur = recordRef.current.current;
       // Do not allow appending moves after terminal special moves (e.g. resign/timeout)
       if (cur.ply > 0 && !(cur.move instanceof Move)) return;
@@ -249,7 +252,7 @@ export function App() {
         bump();
       }
     },
-    [bump],
+    [bump, engine.batchProgress.running],
   );
 
   const handleAddPvBranch = useCallback(
@@ -280,7 +283,7 @@ export function App() {
         seldepth: candidate.seldepth,
         nodes: candidate.nodes,
         nps: candidate.nps,
-        bestMoveUsi: candidate.rawPv[1],
+        bestMoveUsi: candidate.moves[1]?.usi ?? candidate.rawPv[1],
         bestMoveText: candidate.moves[1]?.text,
         pvText: candidate.moves
           .slice(1)
@@ -320,6 +323,7 @@ export function App() {
   }, [bump, engine]);
 
   const handleNewGame = useCallback(() => {
+    void engine.stopExploration();
     void engine.stopBatchAnalysis();
     engine.clearAnalysis();
     recordRef.current = new ShogiRecord();
@@ -607,6 +611,7 @@ export function App() {
             currentNode={currentNode}
             analysisMap={engine.analysisMap}
             blackName={blackName}
+            isBatchRunning={engine.batchProgress.running}
             onGotoPly={handleGotoPly}
             onGoFirst={handleGoFirst}
             onGoBack={handleGoBack}
@@ -652,7 +657,9 @@ export function App() {
       {/* License & credits footer */}
       <footer className="border-t border-slate-800/80 bg-slate-900/40 px-4 py-3 text-center text-[11px] text-slate-500">
         <p>
-          すべての棋譜解析はご利用端末のブラウザ内（WebAssembly）で実行され、棋譜データは外部サーバーへ送信されません。
+          {engine.engineMode === 'remote'
+            ? '棋譜解析は接続先サーバー上のネイティブ探索エンジンで実行されます。'
+            : 'すべての棋譜解析はご利用端末のブラウザ内（WebAssembly）で実行され、棋譜データは外部サーバーへ送信されません。'}
         </p>
         <p className="mt-1">
           探索エンジン:{' '}

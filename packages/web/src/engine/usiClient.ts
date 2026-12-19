@@ -40,6 +40,7 @@ export class UsiEngineClient implements IEngineClient {
   private waiters: LineWaiter[] = [];
   private activeInfoHandler: ((info: UsiInfo) => void) | null = null;
   private activeSearchPromise: Promise<UsiBestMove> | null = null;
+  private cancelPendingInit: ((err: Error) => void) | null = null;
   private onRawLog?: (direction: 'in' | 'out', line: string) => void;
   private onError?: (err: Error) => void;
   private currentMultiPv = 1;
@@ -95,8 +96,14 @@ export class UsiEngineClient implements IEngineClient {
         };
 
         const cleanup = () => {
+          this.cancelPendingInit = null;
           worker.removeEventListener('message', handleMessage);
           worker.removeEventListener('error', handleError);
+        };
+
+        this.cancelPendingInit = (err: Error) => {
+          cleanup();
+          reject(err);
         };
 
         worker.addEventListener('message', handleMessage);
@@ -172,6 +179,10 @@ export class UsiEngineClient implements IEngineClient {
       await this.stop();
     }
 
+    if (!this.ready || !this.worker) {
+      throw new Error('Engine terminated');
+    }
+
     if (
       params.multiPv !== undefined &&
       params.multiPv !== this.currentMultiPv
@@ -237,6 +248,9 @@ export class UsiEngineClient implements IEngineClient {
     this.ready = false;
     this.activeInfoHandler = null;
     this.activeSearchPromise = null;
+    const cancelInit = this.cancelPendingInit;
+    this.cancelPendingInit = null;
+    cancelInit?.(new Error('Engine terminated'));
     for (const waiter of this.waiters.splice(0)) {
       waiter.reject(new Error('Engine terminated'));
     }

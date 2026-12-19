@@ -18,7 +18,11 @@ mkdir -p "${CACHE_DIR}" "${OUT_DIR}"
 
 if [ ! -f "${CACHE_DIR}/${MINI_ARCHIVE}" ]; then
   echo "Downloading ${MINI_ARCHIVE}..."
-  curl -fSL "${BASE_URL}/${MINI_ARCHIVE}" -o "${CACHE_DIR}/${MINI_ARCHIVE}"
+  tmp_file="${CACHE_DIR}/${MINI_ARCHIVE}.part.$$"
+  trap 'rm -f "${tmp_file}"' EXIT
+  curl -fSL "${BASE_URL}/${MINI_ARCHIVE}" -o "${tmp_file}"
+  mv -f "${tmp_file}" "${CACHE_DIR}/${MINI_ARCHIVE}"
+  trap - EXIT
 fi
 
 echo "Extracting ${MINI_ARCHIVE} -> ${OUT_DIR}..."
