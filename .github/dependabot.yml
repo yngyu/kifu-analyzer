@@ -13,9 +13,6 @@ updates:
         update-types:
           - minor
           - patch
-    labels:
-      - dependencies
-      - javascript
 
   - package-ecosystem: github-actions
     directory: /
@@ -24,9 +21,6 @@ updates:
       day: monday
       timezone: Asia/Tokyo
     open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - github-actions
 
   - package-ecosystem: docker
     directory: /
@@ -35,6 +29,3 @@ updates:
       day: monday
       timezone: Asia/Tokyo
     open-pull-requests-limit: 5
-    labels:
-      - dependencies
-      - docker
