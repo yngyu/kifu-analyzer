@@ -5,7 +5,7 @@ ARG YANEURAOU_REPO=https://github.com/yaneurao/YaneuraOu.git
 ARG YANEURAOU_REF=78b7d6e75052648aae72de78826a313a47092ce2
 
 # 1. Build YaneuraOu WASM engine (TuyouraOu 11mini)
-FROM emscripten/emsdk:3.1.43 AS wasm-builder
+FROM emscripten/emsdk:7.0.5 AS wasm-builder
 WORKDIR /app
 
 ARG YANEURAOU_REPO
