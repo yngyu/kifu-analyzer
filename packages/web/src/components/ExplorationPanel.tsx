@@ -171,10 +171,10 @@ export function ExplorationPanel({
         {Object.values(progressMap).length > 0 && isBusyInit && (
           <div className="mt-3 space-y-1.5">
             {Object.values(progressMap).map((p) => {
-              const pct =
-                p.total > 0
-                  ? Math.min(100, Math.round((p.loaded / p.total) * 100))
-                  : 100;
+              const hasTotal = p.total > 0;
+              const pct = hasTotal
+                ? Math.min(100, Math.round((p.loaded / p.total) * 100))
+                : 0;
               return (
                 <div key={p.file} className="space-y-0.5 text-[11px]">
                   <div className="flex justify-between text-slate-400">
@@ -183,15 +183,15 @@ export function ExplorationPanel({
                     </span>
                     <span>
                       {formatBytes(p.loaded)}
-                      {p.total > 0
-                        ? ` / ${formatBytes(p.total)} (${pct}%)`
-                        : ''}
+                      {hasTotal ? ` / ${formatBytes(p.total)} (${pct}%)` : ''}
                     </span>
                   </div>
                   <div className="h-1.5 overflow-hidden rounded-full bg-slate-800">
                     <div
-                      className="h-full bg-amber-400 transition-all"
-                      style={{ width: `${pct}%` }}
+                      className={`h-full bg-amber-400 transition-all ${
+                        hasTotal ? '' : 'w-full animate-pulse opacity-60'
+                      }`}
+                      style={hasTotal ? { width: `${pct}%` } : undefined}
                     />
                   </div>
                 </div>

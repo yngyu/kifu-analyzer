@@ -25,3 +25,4 @@ packages/web/public/eval/
 *.log
 .DS_Store
 Thumbs.db
+.wrangler/

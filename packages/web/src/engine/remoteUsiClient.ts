@@ -164,6 +164,10 @@ export class RemoteUsiEngineClient implements IEngineClient {
       await this.stop();
     }
 
+    if (!this.ready || !this.ws || this.ws.readyState !== WebSocket.OPEN) {
+      throw new Error('サーバーエンジンが接続されていません');
+    }
+
     const id = this.nextSearchId++;
     const position = params.position.trim().replace(/^position\s+/, '');
 
@@ -284,14 +288,12 @@ export class RemoteUsiEngineClient implements IEngineClient {
 
     if (msg.type === 'error') {
       this.onRawLog?.('in', `error: ${msg.message}`);
-      if (
-        msg.id !== undefined &&
-        this.activeSearch &&
-        this.activeSearch.id === msg.id
-      ) {
-        const pending = this.activeSearch;
-        this.activeSearch = null;
-        pending.reject(new Error(msg.message));
+      if (msg.id !== undefined) {
+        if (this.activeSearch && this.activeSearch.id === msg.id) {
+          const pending = this.activeSearch;
+          this.activeSearch = null;
+          pending.reject(new Error(msg.message));
+        }
       } else {
         this.handleDisconnect(new Error(msg.message));
       }

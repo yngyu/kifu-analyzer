@@ -67,6 +67,11 @@ export class NativeUsiProcess {
     });
     this.proc = proc;
 
+    // Prevent unhandled EPIPE error events if the child exits while writing to stdin
+    proc.stdin.on('error', () => {
+      // Handled via child process exit/error listeners
+    });
+
     proc.stderr.setEncoding('utf8');
     proc.stderr.on('data', (chunk: string) => {
       for (const line of chunk.split(/\r?\n/)) {
@@ -150,6 +155,10 @@ export class NativeUsiProcess {
 
     if (this.activeSearchPromise) {
       await this.stop();
+    }
+
+    if (!this.ready || !this.proc || this.closed) {
+      throw new Error('エンジンが終了しました');
     }
 
     if (

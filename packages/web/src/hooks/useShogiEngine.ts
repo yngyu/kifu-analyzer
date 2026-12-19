@@ -218,10 +218,15 @@ export function useShogiEngine(params: {
   }, []);
 
   const initEngine = useCallback(
-    async (overrideSettings?: EngineSettings) => {
+    async (
+      overrideSettings?: EngineSettings,
+      internalOpts?: { preserveBatchGen?: boolean },
+    ) => {
       const activeSettings = overrideSettings ?? settings;
 
-      batchGenRef.current += 1;
+      if (!internalOpts?.preserveBatchGen) {
+        batchGenRef.current += 1;
+      }
       searchGenRef.current += 1;
       setError(null);
       setProgressMap({});
@@ -286,12 +291,15 @@ export function useShogiEngine(params: {
     [appendLog, settings],
   );
 
-  const ensureEngineReady = useCallback(async () => {
-    if (status === 'ready' && clientRef.current?.ready) {
-      return true;
-    }
-    return initEngine(settings);
-  }, [initEngine, settings, status]);
+  const ensureEngineReady = useCallback(
+    async (internalOpts?: { preserveBatchGen?: boolean }) => {
+      if (status === 'ready' && clientRef.current?.ready) {
+        return true;
+      }
+      return initEngine(settings, internalOpts);
+    },
+    [initEngine, settings, status],
+  );
 
   const toggleExploration = useCallback(async () => {
     if (isExploring) {
@@ -327,19 +335,13 @@ export function useShogiEngine(params: {
       if (isExploring) {
         await stopExploration();
       }
-      // Note: ensureEngineReady may call initEngine which increments batchGenRef once,
-      // so compute the exact expected generation to detect any external cancellation.
-      const needsInit = !(status === 'ready' && clientRef.current?.ready);
-      const preInitGen = ++batchGenRef.current;
-      const expectedGen = needsInit ? preInitGen + 1 : preInitGen;
-      const ok = await ensureEngineReady();
-      if (!ok || batchGenRef.current !== expectedGen) {
+      const batchGen = ++batchGenRef.current;
+      const ok = await ensureEngineReady({ preserveBatchGen: true });
+      if (!ok || batchGenRef.current !== batchGen) {
         return;
       }
       const client = clientRef.current;
       if (!client?.ready) return;
-
-      const batchGen = ++batchGenRef.current;
 
       setError(null);
       setPvState({ positionUsi: '', map: {} });
@@ -474,7 +476,7 @@ export function useShogiEngine(params: {
         }
       }
     },
-    [ensureEngineReady, isExploring, status, stopExploration],
+    [ensureEngineReady, isExploring, stopExploration],
   );
 
   const clearAnalysis = useCallback(() => {
@@ -630,9 +632,7 @@ export function useShogiEngine(params: {
             flushTimer = null;
           }
           flushUpdates();
-          if (!isInfinite) {
-            setIsExploring(false);
-          }
+          setIsExploring(false);
         })
         .catch((err) => {
           if (searchGenRef.current !== gen) return;

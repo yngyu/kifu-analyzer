@@ -1,4 +1,4 @@
-import { memo, useCallback, useMemo, useRef, useState } from 'react';
+import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
 import {
   Color,
   type ImmutablePosition,
@@ -403,7 +403,9 @@ export function ShogiBoard({
   };
 
   const handleSquareClickRef = useRef(handleSquareClick);
-  handleSquareClickRef.current = handleSquareClick;
+  useLayoutEffect(() => {
+    handleSquareClickRef.current = handleSquareClick;
+  });
   const stableHandleSquareClick = useCallback((sq: Square) => {
     handleSquareClickRef.current(sq);
   }, []);
