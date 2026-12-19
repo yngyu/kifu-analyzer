@@ -1,0 +1,27 @@
+# Dependencies & build output
+node_modules/
+dist/
+packages/*/dist/
+*.tsbuildinfo
+**/*.tsbuildinfo
+
+# Generated WASM engine binaries (build via `pnpm run build:wasm`)
+packages/web/public/engine/yaneuraou*.wasm
+packages/web/public/engine/yaneuraou*.js
+packages/web/public/engine/.*.cmd
+
+# Generated native engine binaries (build via `pnpm run build:native`)
+packages/server/bin/
+
+# Downloaded evaluation files (fetch via `pnpm run fetch:evals`)
+packages/web/public/eval/
+
+# Local environment files
+.env
+.env.*
+!.env.example
+
+# Logs & OS files
+*.log
+.DS_Store
+Thumbs.db

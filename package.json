@@ -1,0 +1,31 @@
+{
+  "name": "kifu-analyzer",
+  "version": "0.1.0",
+  "license": "GPL-3.0-only",
+  "private": true,
+  "type": "module",
+  "packageManager": "pnpm@12.29.0",
+  "engines": {
+    "node": ">=26.0.0"
+  },
+  "scripts": {
+    "dev": "pnpm --filter @kifu-analyzer/web dev",
+    "dev:remote": "VITE_ENGINE_MODE=remote pnpm --filter @kifu-analyzer/web dev",
+    "dev:server": "pnpm --filter @kifu-analyzer/shared build && pnpm --filter @kifu-analyzer/server dev",
+    "build": "pnpm --filter @kifu-analyzer/shared build && pnpm --filter @kifu-analyzer/server build && pnpm --filter @kifu-analyzer/web build",
+    "build:web:wasm": "pnpm --filter @kifu-analyzer/shared build && VITE_ENGINE_MODE=wasm pnpm --filter @kifu-analyzer/web build",
+    "build:web:remote": "pnpm --filter @kifu-analyzer/shared build && VITE_ENGINE_MODE=remote pnpm --filter @kifu-analyzer/web build",
+    "preview": "pnpm --filter @kifu-analyzer/web preview",
+    "lint": "biome lint .",
+    "format": "biome check --write .",
+    "typecheck": "pnpm --filter @kifu-analyzer/shared build && pnpm -r run typecheck",
+    "fetch:evals": "bash scripts/fetch-evals.sh",
+    "build:wasm": "bash scripts/build-wasm.sh",
+    "build:native": "bash scripts/build-native.sh",
+    "test:wasm": "node scripts/smoke-test-wasm.mjs"
+  },
+  "devDependencies": {
+    "@biomejs/biome": "^2.6.10",
+    "typescript": "^7.0.2"
+  }
+}
