@@ -1,4 +1,4 @@
-import { memo, useCallback, useLayoutEffect, useMemo, useRef, useState } from 'react';
+import { useState } from 'react';
 import {
   Color,
   type ImmutablePosition,
@@ -39,7 +39,7 @@ interface BoardCellProps {
   onSelect: (square: Square) => void;
 }
 
-const BoardCell = memo(function BoardCell({
+function BoardCell({
   sq,
   x,
   y,
@@ -127,7 +127,7 @@ const BoardCell = memo(function BoardCell({
       )}
     </g>
   );
-});
+}
 
 const HAND_ORDER: PieceType[] = [
   PieceType.ROOK,
@@ -315,13 +315,11 @@ export function ShogiBoard({
     setPendingPromotion(null);
   }
 
-  const legalDestinations = useMemo(() => {
-    const map = new Map<
-      number,
-      { unpromoted: Move | null; promoted: Move | null }
-    >();
-    if (!selection) return map;
-
+  const legalDestinations = new Map<
+    number,
+    { unpromoted: Move | null; promoted: Move | null }
+  >();
+  if (selection) {
     const from =
       selection.kind === 'square' ? selection.square : selection.pieceType;
 
@@ -337,14 +335,13 @@ export function ShogiBoard({
         }
       }
       if (canUnpromoted || promotedMove) {
-        map.set(sq.index, {
+        legalDestinations.set(sq.index, {
           unpromoted: canUnpromoted ? baseMove : null,
           promoted: promotedMove,
         });
       }
     }
-    return map;
-  }, [position, selection]);
+  }
 
   const handleSquareClick = (square: Square) => {
     if (pendingPromotion) {
@@ -401,14 +398,6 @@ export function ShogiBoard({
       setSelection({ kind: 'hand', color, pieceType });
     }
   };
-
-  const handleSquareClickRef = useRef(handleSquareClick);
-  useLayoutEffect(() => {
-    handleSquareClickRef.current = handleSquareClick;
-  });
-  const stableHandleSquareClick = useCallback((sq: Square) => {
-    handleSquareClickRef.current(sq);
-  }, []);
 
   const topColor = flipped ? Color.BLACK : Color.WHITE;
   const bottomColor = flipped ? Color.WHITE : Color.BLACK;
@@ -554,7 +543,7 @@ export function ShogiBoard({
                   isLegalDest={isLegalDest}
                   isLastTo={isLastTo}
                   isLastFrom={isLastFrom}
-                  onSelect={stableHandleSquareClick}
+                  onSelect={handleSquareClick}
                 />
               );
             })}

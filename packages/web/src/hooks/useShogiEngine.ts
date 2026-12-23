@@ -4,7 +4,7 @@ import type {
   UsiInfo,
   UsiScore,
 } from '@kifu-analyzer/shared';
-import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import { useEffect, useEffectEvent, useRef, useState } from 'react';
 import {
   type ImmutableNode,
   type ImmutablePosition,
@@ -140,6 +140,132 @@ function shouldReplacePvInfo(
   return true;
 }
 
+async function runBatchAnalysisLoop(params: {
+  client: IEngineClient;
+  items: BatchSnapshotItem[];
+  options: BatchAnalysisOptions;
+  followBoard: boolean;
+  isCurrentBatch: () => boolean;
+  onProgress: (progress: BatchProgress) => void;
+  onResult: (node: ImmutableNode, result: PlyAnalysis) => void;
+  onError: (message: string) => void;
+  onFinish: (completed: number) => void;
+}): Promise<void> {
+  const {
+    client,
+    items,
+    options,
+    followBoard,
+    isCurrentBatch,
+    onProgress,
+    onResult,
+    onError,
+    onFinish,
+  } = params;
+
+  try {
+    for (let idx = 0; idx < items.length; idx++) {
+      if (!isCurrentBatch()) break;
+      const item = items[idx];
+      onProgress({
+        running: true,
+        completed: idx,
+        total: items.length,
+        currentPly: item.ply,
+        currentNode: item.node,
+        followBoard,
+      });
+
+      let exactInfo: UsiInfo | null = null;
+      let fallbackInfo: UsiInfo | null = null;
+      const bestMove = await client.search({
+        position: item.positionUsi,
+        multiPv: 1,
+        movetime: options.mode === 'movetime' ? options.movetimeMs : undefined,
+        depth: options.mode === 'depth' ? options.depth : undefined,
+        onInfo: (info) => {
+          if (
+            info.score &&
+            (info.multipv === undefined || info.multipv === 1)
+          ) {
+            if (!info.score.bound) {
+              exactInfo = info;
+            } else {
+              fallbackInfo = info;
+            }
+          }
+        },
+      });
+
+      if (!isCurrentBatch()) break;
+
+      const infoSnapshot = (exactInfo ?? fallbackInfo) as UsiInfo | null;
+      let rawScore: UsiScore | undefined = infoSnapshot?.score;
+      if (!rawScore) {
+        if (bestMove.move === 'resign') {
+          // No legal moves / checkmated side to move
+          rawScore = { type: 'mate', value: '-' };
+        } else if (bestMove.move === 'win') {
+          // Entering-king declaration win for side to move
+          rawScore = { type: 'mate', value: '+' };
+        }
+      }
+      const senteScore = toSenteScore(rawScore, item.position.color);
+      const isNormalBestMove =
+        Boolean(bestMove.move) && !SPECIAL_BESTMOVES.has(bestMove.move);
+      const rawPv =
+        infoSnapshot?.pv && infoSnapshot.pv.length > 0
+          ? infoSnapshot.pv
+          : isNormalBestMove
+            ? [bestMove.move]
+            : [];
+      const formattedPv = formatUsiPv(item.position, rawPv, item.lastMove, 10);
+      const bestMoveUsi = isNormalBestMove
+        ? bestMove.move
+        : formattedPv[0]?.usi;
+      const bestMoveObj = bestMoveUsi
+        ? item.position.createMoveByUSI(bestMoveUsi)
+        : null;
+      const bestMoveText =
+        formattedPv[0]?.text ??
+        (bestMoveObj
+          ? formatUsiPv(item.position, [bestMoveObj.usi], item.lastMove, 1)[0]
+              ?.text
+          : undefined);
+
+      const plyResult: PlyAnalysis = {
+        ply: item.ply,
+        sfen: item.position.sfen,
+        senteScore,
+        senteScoreLabel: formatSenteScore(senteScore),
+        senteWinRate: scoreToSenteWinRate(senteScore),
+        depth: infoSnapshot?.depth,
+        seldepth: infoSnapshot?.seldepth,
+        nodes: infoSnapshot?.nodes,
+        nps: infoSnapshot?.nps,
+        bestMoveUsi,
+        bestMoveText,
+        pvText: formattedPv.map((m) => m.text).join(' '),
+        pvUsi: rawPv,
+      };
+
+      onResult(item.node, plyResult);
+    }
+  } catch (err) {
+    if (
+      isCurrentBatch() &&
+      err instanceof Error &&
+      err.message !== 'Engine terminated'
+    ) {
+      onError(err.message);
+    }
+  } finally {
+    if (isCurrentBatch()) {
+      onFinish(items.length);
+    }
+  }
+}
+
 export function useShogiEngine(params: {
   position: ImmutablePosition;
   positionUsi: string;
@@ -153,13 +279,6 @@ export function useShogiEngine(params: {
   const clientRef = useRef<IEngineClient | null>(null);
   const searchGenRef = useRef(0);
   const batchGenRef = useRef(0);
-
-  const positionRef = useRef(position);
-  const lastMoveRef = useRef(lastMove);
-  const currentNodeRef = useRef(currentNode);
-  positionRef.current = position;
-  lastMoveRef.current = lastMove;
-  currentNodeRef.current = currentNode;
 
   const [status, setStatus] = useState<string>('idle');
   const [error, setError] = useState<string | null>(null);
@@ -192,15 +311,15 @@ export function useShogiEngine(params: {
     followBoard: true,
   });
 
-  const appendLog = useCallback((direction: 'in' | 'out', line: string) => {
+  const appendLog = (direction: 'in' | 'out', line: string) => {
     const prefix = direction === 'out' ? '>>> ' : '<<< ';
     setLogs((prev) => {
       const next = [...prev, `${prefix}${line}`];
       return next.length > 150 ? next.slice(-150) : next;
     });
-  }, []);
+  };
 
-  const stopBatchAnalysis = useCallback(async () => {
+  const stopBatchAnalysis = async () => {
     batchGenRef.current += 1;
     await clientRef.current?.stop();
     setBatchProgress((prev) => ({
@@ -209,99 +328,95 @@ export function useShogiEngine(params: {
       currentPly: null,
       currentNode: null,
     }));
-  }, []);
+  };
 
-  const stopExploration = useCallback(async () => {
+  const stopExploration = async () => {
     searchGenRef.current += 1;
     setIsExploring(false);
     await clientRef.current?.stop();
-  }, []);
+  };
 
-  const initEngine = useCallback(
-    async (
-      overrideSettings?: EngineSettings,
-      internalOpts?: { preserveBatchGen?: boolean },
-    ) => {
-      const activeSettings = overrideSettings ?? settings;
+  const initEngine = async (
+    overrideSettings?: EngineSettings,
+    internalOpts?: { preserveBatchGen?: boolean },
+  ) => {
+    const activeSettings = overrideSettings ?? settings;
 
-      if (!internalOpts?.preserveBatchGen) {
-        batchGenRef.current += 1;
-      }
-      searchGenRef.current += 1;
-      setError(null);
-      setProgressMap({});
-      setPvState({ positionUsi: '', map: {} });
-      setIsExploring(false);
-      setBatchProgress((prev) => ({
-        ...prev,
-        running: false,
-        currentPly: null,
-        currentNode: null,
-      }));
-      setStatus('initializing');
+    if (!internalOpts?.preserveBatchGen) {
+      batchGenRef.current += 1;
+    }
+    searchGenRef.current += 1;
+    setError(null);
+    setProgressMap({});
+    setPvState({ positionUsi: '', map: {} });
+    setIsExploring(false);
+    setBatchProgress((prev) => ({
+      ...prev,
+      running: false,
+      currentPly: null,
+      currentNode: null,
+    }));
+    setStatus('initializing');
 
-      const client = createEngineClient();
-      clientRef.current?.terminate();
-      clientRef.current = client;
+    const client = createEngineClient();
+    clientRef.current?.terminate();
+    clientRef.current = client;
 
-      try {
-        const info = await client.init({
-          threads: activeSettings.threads,
-          hashMb: activeSettings.hashMb,
-          multiPv: activeSettings.multiPv,
-          fvScale: activeSettings.fvScale,
-          engineUrl: ENGINE_MODEL.engineUrl,
-          evalDirUrl: ENGINE_MODEL.evalDirUrl,
-          cacheName: ENGINE_MODEL.cacheName,
-          onProgress: (p) => {
-            setProgressMap((prev) => ({ ...prev, [p.file]: p }));
-          },
-          onStatus: (phase) => setStatus(phase),
-          onRawLog: appendLog,
-          onError: (err) => {
-            if (clientRef.current !== client) return;
-            batchGenRef.current += 1;
-            searchGenRef.current += 1;
-            setStatus('error');
-            setError(err.message);
-            setIsExploring(false);
-            setBatchProgress((prev) => ({
-              ...prev,
-              running: false,
-              currentPly: null,
-              currentNode: null,
-            }));
-          },
-        });
-        if (clientRef.current !== client) return false;
-        setEngineInfo({ name: info.name, author: info.author });
-        if (info.remoteConfig) {
-          setRemoteConfig(info.remoteConfig);
-        }
-        setStatus('ready');
-        return true;
-      } catch (err) {
-        if (clientRef.current === client) {
+    try {
+      const info = await client.init({
+        threads: activeSettings.threads,
+        hashMb: activeSettings.hashMb,
+        multiPv: activeSettings.multiPv,
+        fvScale: activeSettings.fvScale,
+        engineUrl: ENGINE_MODEL.engineUrl,
+        evalDirUrl: ENGINE_MODEL.evalDirUrl,
+        cacheName: ENGINE_MODEL.cacheName,
+        onProgress: (p) => {
+          setProgressMap((prev) => ({ ...prev, [p.file]: p }));
+        },
+        onStatus: (phase) => setStatus(phase),
+        onRawLog: appendLog,
+        onError: (err) => {
+          if (clientRef.current !== client) return;
+          batchGenRef.current += 1;
+          searchGenRef.current += 1;
           setStatus('error');
-          setError(err instanceof Error ? err.message : String(err));
-        }
-        return false;
+          setError(err.message);
+          setIsExploring(false);
+          setBatchProgress((prev) => ({
+            ...prev,
+            running: false,
+            currentPly: null,
+            currentNode: null,
+          }));
+        },
+      });
+      if (clientRef.current !== client) return false;
+      setEngineInfo({ name: info.name, author: info.author });
+      if (info.remoteConfig) {
+        setRemoteConfig(info.remoteConfig);
       }
-    },
-    [appendLog, settings],
-  );
-
-  const ensureEngineReady = useCallback(
-    async (internalOpts?: { preserveBatchGen?: boolean }) => {
-      if (status === 'ready' && clientRef.current?.ready) {
-        return true;
+      setStatus('ready');
+      return true;
+    } catch (err) {
+      if (clientRef.current === client) {
+        setStatus('error');
+        setError(err instanceof Error ? err.message : String(err));
       }
-      return initEngine(settings, internalOpts);
-    },
-    [initEngine, settings, status],
-  );
+      return false;
+    }
+  };
 
-  const toggleExploration = useCallback(async () => {
+  const ensureEngineReady = async (internalOpts?: {
+    preserveBatchGen?: boolean;
+  }) => {
+    if (status === 'ready' && clientRef.current?.ready) {
+      return true;
+    }
+    return initEngine(settings, internalOpts);
+  };
+
+  const toggleExploration = async () => {
     if (isExploring) {
       await stopExploration();
       return;
@@ -312,190 +427,81 @@ export function useShogiEngine(params: {
     const ok = await ensureEngineReady();
     if (!ok) return;
     setIsExploring(true);
-  }, [
-    batchProgress.running,
-    ensureEngineReady,
-    isExploring,
-    stopBatchAnalysis,
-    stopExploration,
-  ]);
+  };
 
-  const startBatchAnalysis = useCallback(
-    async (record: ShogiRecord, options: BatchAnalysisOptions) => {
-      // Snapshot target nodes synchronously before any async waits so user navigation cannot corrupt it
-      const items = buildSnapshotItems(
-        record,
-        options.startPly,
-        options.endPly,
-      );
-      if (items.length === 0) return;
+  const startBatchAnalysis = async (
+    record: ShogiRecord,
+    options: BatchAnalysisOptions,
+  ) => {
+    // Snapshot target nodes synchronously before any async waits so user navigation cannot corrupt it
+    const items = buildSnapshotItems(record, options.startPly, options.endPly);
+    if (items.length === 0) return;
 
-      const followBoard = options.followBoard ?? true;
+    const followBoard = options.followBoard ?? true;
 
-      if (isExploring) {
-        await stopExploration();
-      }
-      const batchGen = ++batchGenRef.current;
-      const ok = await ensureEngineReady({ preserveBatchGen: true });
-      if (!ok || batchGenRef.current !== batchGen) {
-        return;
-      }
-      const client = clientRef.current;
-      if (!client?.ready) return;
+    if (isExploring) {
+      await stopExploration();
+    }
+    const batchGen = ++batchGenRef.current;
+    const ok = await ensureEngineReady({ preserveBatchGen: true });
+    if (!ok || batchGenRef.current !== batchGen) {
+      return;
+    }
+    const client = clientRef.current;
+    if (!client?.ready) return;
 
-      setError(null);
-      setPvState({ positionUsi: '', map: {} });
-      setBatchProgress({
-        running: true,
-        completed: 0,
-        total: items.length,
-        currentPly: items[0].ply,
-        currentNode: items[0].node,
-        followBoard,
-      });
+    setError(null);
+    setPvState({ positionUsi: '', map: {} });
+    setBatchProgress({
+      running: true,
+      completed: 0,
+      total: items.length,
+      currentPly: items[0].ply,
+      currentNode: items[0].node,
+      followBoard,
+    });
 
-      try {
-        for (let idx = 0; idx < items.length; idx++) {
-          if (batchGenRef.current !== batchGen) break;
-          const item = items[idx];
-          setBatchProgress({
-            running: true,
-            completed: idx,
-            total: items.length,
-            currentPly: item.ply,
-            currentNode: item.node,
-            followBoard,
-          });
+    await runBatchAnalysisLoop({
+      client,
+      items,
+      options,
+      followBoard,
+      isCurrentBatch: () => batchGenRef.current === batchGen,
+      onProgress: setBatchProgress,
+      onResult: (node, plyResult) => {
+        setAnalysisMap((prev) => {
+          const next = new Map(prev);
+          next.set(node, plyResult);
+          return next;
+        });
+      },
+      onError: setError,
+      onFinish: (completed) => {
+        setBatchProgress((prev) => ({
+          ...prev,
+          running: false,
+          completed,
+          currentPly: null,
+          currentNode: null,
+        }));
+      },
+    });
+  };
 
-          let exactInfo: UsiInfo | null = null;
-          let fallbackInfo: UsiInfo | null = null;
-          const bestMove = await client.search({
-            position: item.positionUsi,
-            multiPv: 1,
-            movetime:
-              options.mode === 'movetime' ? options.movetimeMs : undefined,
-            depth: options.mode === 'depth' ? options.depth : undefined,
-            onInfo: (info) => {
-              if (
-                info.score &&
-                (info.multipv === undefined || info.multipv === 1)
-              ) {
-                if (!info.score.bound) {
-                  exactInfo = info;
-                } else {
-                  fallbackInfo = info;
-                }
-              }
-            },
-          });
-
-          if (batchGenRef.current !== batchGen) break;
-
-          const infoSnapshot = (exactInfo ?? fallbackInfo) as UsiInfo | null;
-          let rawScore: UsiScore | undefined = infoSnapshot?.score;
-          if (!rawScore) {
-            if (bestMove.move === 'resign') {
-              // No legal moves / checkmated side to move
-              rawScore = { type: 'mate', value: '-' };
-            } else if (bestMove.move === 'win') {
-              // Entering-king declaration win for side to move
-              rawScore = { type: 'mate', value: '+' };
-            }
-          }
-          const senteScore = toSenteScore(rawScore, item.position.color);
-          const isNormalBestMove =
-            Boolean(bestMove.move) && !SPECIAL_BESTMOVES.has(bestMove.move);
-          const rawPv =
-            infoSnapshot?.pv && infoSnapshot.pv.length > 0
-              ? infoSnapshot.pv
-              : isNormalBestMove
-                ? [bestMove.move]
-                : [];
-          const formattedPv = formatUsiPv(
-            item.position,
-            rawPv,
-            item.lastMove,
-            10,
-          );
-          const bestMoveUsi = isNormalBestMove
-            ? bestMove.move
-            : formattedPv[0]?.usi;
-          const bestMoveObj = bestMoveUsi
-            ? item.position.createMoveByUSI(bestMoveUsi)
-            : null;
-          const bestMoveText =
-            formattedPv[0]?.text ??
-            (bestMoveObj
-              ? formatUsiPv(
-                  item.position,
-                  [bestMoveObj.usi],
-                  item.lastMove,
-                  1,
-                )[0]?.text
-              : undefined);
-
-          const plyResult: PlyAnalysis = {
-            ply: item.ply,
-            sfen: item.position.sfen,
-            senteScore,
-            senteScoreLabel: formatSenteScore(senteScore),
-            senteWinRate: scoreToSenteWinRate(senteScore),
-            depth: infoSnapshot?.depth,
-            seldepth: infoSnapshot?.seldepth,
-            nodes: infoSnapshot?.nodes,
-            nps: infoSnapshot?.nps,
-            bestMoveUsi,
-            bestMoveText,
-            pvText: formattedPv.map((m) => m.text).join(' '),
-            pvUsi: rawPv,
-          };
-
-          setAnalysisMap((prev) => {
-            const next = new Map(prev);
-            next.set(item.node, plyResult);
-            return next;
-          });
-        }
-      } catch (err) {
-        if (
-          batchGenRef.current === batchGen &&
-          err instanceof Error &&
-          err.message !== 'Engine terminated'
-        ) {
-          setError(err.message);
-        }
-      } finally {
-        if (batchGenRef.current === batchGen) {
-          setBatchProgress((prev) => ({
-            ...prev,
-            running: false,
-            completed: items.length,
-            currentPly: null,
-            currentNode: null,
-          }));
-        }
-      }
-    },
-    [ensureEngineReady, isExploring, stopExploration],
-  );
-
-  const clearAnalysis = useCallback(() => {
+  const clearAnalysis = () => {
     setAnalysisMap(new Map());
     setPvState({ positionUsi: '', map: {} });
-  }, []);
+  };
 
-  const setNodeAnalysis = useCallback(
-    (node: ImmutableNode, analysis: PlyAnalysis) => {
-      setAnalysisMap((prev) => {
-        const next = new Map(prev);
-        next.set(node, analysis);
-        return next;
-      });
-    },
-    [],
-  );
+  const setNodeAnalysis = (node: ImmutableNode, analysis: PlyAnalysis) => {
+    setAnalysisMap((prev) => {
+      const next = new Map(prev);
+      next.set(node, analysis);
+      return next;
+    });
+  };
 
-  const pruneAnalysis = useCallback((record: ShogiRecord) => {
+  const pruneAnalysis = (record: ShogiRecord) => {
     const validNodes = new Set<ImmutableNode>();
     record.forEach((node) => {
       validNodes.add(node);
@@ -517,13 +523,19 @@ export function useShogiEngine(params: {
       }
       return next;
     });
-  }, []);
+  };
 
-  const resetEvalCache = useCallback(async () => {
+  const resetEvalCache = async () => {
     const count = await clearEvalCaches();
     appendLog('in', `Cache API cleared (${count} cache bucket(s))`);
     return count;
-  }, [appendLog]);
+  };
+
+  const getExplorationTarget = useEffectEvent(() => ({
+    targetNode: currentNode,
+    targetPos: position,
+    targetLastMove: lastMove,
+  }));
 
   // Restart live exploration whenever position or MultiPV changes while exploring
   useEffect(() => {
@@ -532,9 +544,7 @@ export function useShogiEngine(params: {
     if (!client?.ready) return;
 
     const gen = ++searchGenRef.current;
-    const targetNode = currentNodeRef.current;
-    const targetPos = positionRef.current;
-    const targetLastMove = lastMoveRef.current;
+    const { targetNode, targetPos, targetLastMove } = getExplorationTarget();
     const targetPositionUsi = positionUsi;
     setPvState({ positionUsi: targetPositionUsi, map: {} });
 
@@ -667,45 +677,42 @@ export function useShogiEngine(params: {
     };
   }, []);
 
-  const candidates = useMemo<LivePvCandidate[]>(() => {
-    if (pvState.positionUsi !== positionUsi) return [];
-    return Object.entries(pvState.map)
-      .map(([k, info]) => {
-        const rank = Number(k);
-        const senteScore = toSenteScore(info.score, position.color);
-        const rawPv = info.pv ?? [];
-        const moves = formatUsiPv(position, rawPv, lastMove, 10);
-        return {
-          rank,
-          senteScore,
-          senteScoreLabel: formatSenteScore(senteScore),
-          senteWinRate: scoreToSenteWinRate(senteScore),
-          depth: info.depth,
-          seldepth: info.seldepth,
-          nodes: info.nodes,
-          nps: info.nps,
-          moves,
-          rawPv,
-        };
-      })
-      .filter((c) => c.rank <= settings.multiPv)
-      .sort((a, b) => a.rank - b.rank);
-  }, [lastMove, position, positionUsi, pvState, settings.multiPv]);
+  const candidates: LivePvCandidate[] =
+    pvState.positionUsi !== positionUsi
+      ? []
+      : Object.entries(pvState.map)
+          .map(([k, info]) => {
+            const rank = Number(k);
+            const senteScore = toSenteScore(info.score, position.color);
+            const rawPv = info.pv ?? [];
+            const moves = formatUsiPv(position, rawPv, lastMove, 10);
+            return {
+              rank,
+              senteScore,
+              senteScoreLabel: formatSenteScore(senteScore),
+              senteWinRate: scoreToSenteWinRate(senteScore),
+              depth: info.depth,
+              seldepth: info.seldepth,
+              nodes: info.nodes,
+              nps: info.nps,
+              moves,
+              rawPv,
+            };
+          })
+          .filter((c) => c.rank <= settings.multiPv)
+          .sort((a, b) => a.rank - b.rank);
 
-  const arrows = useMemo<BoardArrow[]>(() => {
-    const result: BoardArrow[] = [];
-    for (const c of candidates.slice(0, 3)) {
-      const firstMove = c.moves[0]?.move;
-      if (firstMove) {
-        result.push({
-          rank: c.rank,
-          move: firstMove,
-          label: c.senteScoreLabel,
-        });
-      }
+  const arrows: BoardArrow[] = [];
+  for (const c of candidates.slice(0, 3)) {
+    const firstMove = c.moves[0]?.move;
+    if (firstMove) {
+      arrows.push({
+        rank: c.rank,
+        move: firstMove,
+        label: c.senteScoreLabel,
+      });
     }
-    return result;
-  }, [candidates]);
+  }
 
   return {
     engineMode,
