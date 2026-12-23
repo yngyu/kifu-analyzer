@@ -9,9 +9,8 @@ import {
 } from 'lucide-react';
 import {
   type ChangeEvent,
-  useCallback,
   useEffect,
-  useMemo,
+  useEffectEvent,
   useRef,
   useState,
 } from 'react';
@@ -20,6 +19,7 @@ import {
   getBlackPlayerName,
   getWhitePlayerName,
   type ImmutableNode,
+  type ImmutablePosition,
   Move,
   RecordMetadataKey,
   Record as ShogiRecord,
@@ -43,8 +43,78 @@ import {
   parseKifuText,
 } from './shogi/kifu';
 
+interface RecordSnapshot {
+  position: ImmutablePosition;
+  currentNode: ImmutableNode;
+  moves: ImmutableNode[];
+  positionUsi: string;
+  blackName: string;
+  whiteName: string;
+  tournament: string | undefined;
+}
+
 function createInitialRecord(): ShogiRecord {
   return new ShogiRecord();
+}
+
+function snapshotRecord(record: ShogiRecord): RecordSnapshot {
+  return {
+    position: record.position.clone(),
+    currentNode: record.current,
+    moves: [...record.moves],
+    positionUsi: getUsiPositionCommandBody(record),
+    blackName: getBlackPlayerName(record.metadata)?.trim() || '先手',
+    whiteName: getWhitePlayerName(record.metadata)?.trim() || '後手',
+    tournament: record.metadata.getStandardMetadata(
+      RecordMetadataKey.TOURNAMENT,
+    ),
+  };
+}
+
+async function readKifuFile(
+  file: File,
+): Promise<
+  | { ok: true; text: string; label: string; baseName: string }
+  | { ok: false; error: string }
+> {
+  try {
+    const buffer = await file.arrayBuffer();
+    const { text, encoding } = decodeKifuBytes(new Uint8Array(buffer));
+    const baseName = file.name.replace(/\.[^.]+$/, '') || 'shogi-analysis';
+    return {
+      ok: true,
+      text,
+      label: `${file.name} (${encoding.toUpperCase()})`,
+      baseName,
+    };
+  } catch (err) {
+    return {
+      ok: false,
+      error: `ファイルの読み込みに失敗しました: ${
+        err instanceof Error ? err.message : String(err)
+      }`,
+    };
+  }
+}
+
+function createRecordStore() {
+  let current = createInitialRecord();
+  return {
+    get: () => current,
+    snapshot: () => snapshotRecord(current),
+    replace: (next: ShogiRecord) => {
+      current = next;
+      return snapshotRecord(current);
+    },
+    mutate: (fn: (record: ShogiRecord) => void) => {
+      fn(current);
+      return snapshotRecord(current);
+    },
+    tryMutate: (fn: (record: ShogiRecord) => boolean) => {
+      if (!fn(current)) return null;
+      return snapshotRecord(current);
+    },
+  };
 }
 
 function getDefaultEngineSettings(): EngineSettings {
@@ -61,9 +131,11 @@ function getDefaultEngineSettings(): EngineSettings {
 }
 
 export function App() {
-  const recordRef = useRef<ShogiRecord>(createInitialRecord());
   const fileInputRef = useRef<HTMLInputElement | null>(null);
-  const [recordVersion, setRecordVersion] = useState(0);
+  const [recordStore] = useState(createRecordStore);
+  const [snapshot, setSnapshot] = useState<RecordSnapshot>(() =>
+    recordStore.snapshot(),
+  );
   const [recordId, setRecordId] = useState(0);
 
   const [sourceLabel, setSourceLabel] = useState<string>('新規平手局面');
@@ -79,25 +151,24 @@ export function App() {
     getDefaultEngineSettings,
   );
 
-  const bump = useCallback(() => {
-    setRecordVersion((v) => v + 1);
-  }, []);
+  const mutateRecord = (fn: (record: ShogiRecord) => void) => {
+    setSnapshot(recordStore.mutate(fn));
+  };
 
-  const record = recordRef.current;
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recordVersion tracks mutable tsshogi Record updates
-  const position = useMemo(
-    () => record.position.clone(),
-    [record, recordVersion],
-  );
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recordVersion tracks mutable tsshogi Record updates
-  const currentNode = useMemo(() => record.current, [record, recordVersion]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recordVersion tracks mutable tsshogi Record updates
-  const moves = useMemo(() => [...record.moves], [record, recordVersion]);
-  // biome-ignore lint/correctness/useExhaustiveDependencies: recordVersion tracks mutable tsshogi Record updates
-  const positionUsi = useMemo(
-    () => getUsiPositionCommandBody(record),
-    [record, recordVersion],
-  );
+  const tryMutateRecord = (fn: (record: ShogiRecord) => boolean) => {
+    const next = recordStore.tryMutate(fn);
+    if (next) setSnapshot(next);
+  };
+
+  const {
+    position,
+    currentNode,
+    moves,
+    positionUsi,
+    blackName,
+    whiteName,
+    tournament,
+  } = snapshot;
   const lastMove = getLastMoveFromNode(currentNode);
 
   const engine = useShogiEngine({
@@ -108,48 +179,35 @@ export function App() {
     settings: engineSettings,
   });
 
-  const loadRecordText = useCallback(
-    (text: string, label: string, baseName = 'shogi-analysis') => {
-      const parsed = parseKifuText(text);
-      if (parsed instanceof Error) {
-        setKifuError(`棋譜の読み込みに失敗しました: ${parsed.message}`);
-        return false;
-      }
-      void engine.stopExploration();
-      void engine.stopBatchAnalysis();
-      engine.clearAnalysis();
-      recordRef.current = parsed;
-      setRecordId((v) => v + 1);
-      setSourceLabel(label);
-      setSourceBaseName(baseName);
-      setKifuError(null);
-      bump();
-      return true;
-    },
-    [bump, engine],
-  );
+  const loadRecordText = (
+    text: string,
+    label: string,
+    baseName = 'shogi-analysis',
+  ) => {
+    const parsed = parseKifuText(text);
+    if (parsed instanceof Error) {
+      setKifuError(`棋譜の読み込みに失敗しました: ${parsed.message}`);
+      return false;
+    }
+    void engine.stopExploration();
+    void engine.stopBatchAnalysis();
+    engine.clearAnalysis();
+    setSnapshot(recordStore.replace(parsed));
+    setRecordId((v) => v + 1);
+    setSourceLabel(label);
+    setSourceBaseName(baseName);
+    setKifuError(null);
+    return true;
+  };
 
-  const loadKifuFile = useCallback(
-    async (file: File) => {
-      try {
-        const buffer = await file.arrayBuffer();
-        const { text, encoding } = decodeKifuBytes(new Uint8Array(buffer));
-        const baseName = file.name.replace(/\.[^.]+$/, '') || 'shogi-analysis';
-        loadRecordText(
-          text,
-          `${file.name} (${encoding.toUpperCase()})`,
-          baseName,
-        );
-      } catch (err) {
-        setKifuError(
-          `ファイルの読み込みに失敗しました: ${
-            err instanceof Error ? err.message : String(err)
-          }`,
-        );
-      }
-    },
-    [loadRecordText],
-  );
+  const loadKifuFile = async (file: File) => {
+    const result = await readKifuFile(file);
+    if (!result.ok) {
+      setKifuError(result.error);
+      return;
+    }
+    loadRecordText(result.text, result.label, result.baseName);
+  };
 
   const handleFileChange = (e: ChangeEvent<HTMLInputElement>) => {
     const file = e.target.files?.[0];
@@ -158,6 +216,10 @@ export function App() {
       e.target.value = '';
     }
   };
+
+  const onDropFile = useEffectEvent((file: File) => {
+    void loadKifuFile(file);
+  });
 
   useEffect(() => {
     const onDragOver = (e: DragEvent) => {
@@ -174,7 +236,7 @@ export function App() {
       setIsDragging(false);
       const file = e.dataTransfer?.files?.[0];
       if (file) {
-        void loadKifuFile(file);
+        onDropFile(file);
       }
     };
     window.addEventListener('dragover', onDragOver);
@@ -185,236 +247,219 @@ export function App() {
       window.removeEventListener('dragleave', onDragLeave);
       window.removeEventListener('drop', onDrop);
     };
-  }, [loadKifuFile]);
+  }, []);
+
+  const followBatchNode = useEffectEvent((batchNode: ImmutableNode) => {
+    tryMutateRecord((rec) => {
+      if (rec.current === batchNode) return false;
+      rec.gotoNode(batchNode);
+      return true;
+    });
+  });
 
   // Follow the exact analyzed node as batch analysis progresses (when followBoard is enabled)
   useEffect(() => {
-    const { running, currentNode: batchNode, followBoard } = engine.batchProgress;
-    if (
-      running &&
-      followBoard &&
-      batchNode !== null &&
-      recordRef.current.current !== batchNode
-    ) {
-      recordRef.current.gotoNode(batchNode);
-      bump();
+    const {
+      running,
+      currentNode: batchNode,
+      followBoard,
+    } = engine.batchProgress;
+    if (running && followBoard && batchNode !== null) {
+      followBatchNode(batchNode);
     }
-  }, [bump, engine.batchProgress]);
+  }, [engine.batchProgress]);
 
-  const handleGotoPly = useCallback(
-    (ply: number) => {
-      recordRef.current.goto(ply);
-      bump();
-    },
-    [bump],
-  );
+  const handleGotoPly = (ply: number) => {
+    mutateRecord((rec) => {
+      rec.goto(ply);
+    });
+  };
 
-  const handleGoFirst = useCallback(() => {
-    recordRef.current.goto(0);
-    bump();
-  }, [bump]);
+  const handleGoFirst = () => {
+    mutateRecord((rec) => {
+      rec.goto(0);
+    });
+  };
 
-  const handleGoBack = useCallback(() => {
-    if (recordRef.current.goBack()) bump();
-  }, [bump]);
+  const handleGoBack = () => {
+    tryMutateRecord((rec) => rec.goBack());
+  };
 
-  const handleGoForward = useCallback(() => {
-    if (recordRef.current.goForward()) bump();
-  }, [bump]);
+  const handleGoForward = () => {
+    tryMutateRecord((rec) => rec.goForward());
+  };
 
-  const handleGoLast = useCallback(() => {
-    recordRef.current.goto(Number.MAX_SAFE_INTEGER);
-    bump();
-  }, [bump]);
+  const handleGoLast = () => {
+    mutateRecord((rec) => {
+      rec.goto(Number.MAX_SAFE_INTEGER);
+    });
+  };
 
-  const handleSwitchBranch = useCallback(
-    (branchIndex: number) => {
-      if (recordRef.current.switchBranchByIndex(branchIndex)) bump();
-    },
-    [bump],
-  );
+  const handleSwitchBranch = (branchIndex: number) => {
+    tryMutateRecord((rec) => rec.switchBranchByIndex(branchIndex));
+  };
 
-  const handleRemoveCurrentMove = useCallback(() => {
+  const handleRemoveCurrentMove = () => {
     if (engine.batchProgress.running) return;
-    if (recordRef.current.removeCurrentMove()) {
-      engine.pruneAnalysis(recordRef.current);
-      bump();
-    }
-  }, [bump, engine]);
+    tryMutateRecord((rec) => {
+      if (!rec.removeCurrentMove()) return false;
+      engine.pruneAnalysis(rec);
+      return true;
+    });
+  };
 
-  const handleBoardMove = useCallback(
-    (move: Move) => {
-      if (engine.batchProgress.running) return;
-      const cur = recordRef.current.current;
+  const handleBoardMove = (move: Move) => {
+    if (engine.batchProgress.running) return;
+    tryMutateRecord((rec) => {
+      const cur = rec.current;
       // Do not allow appending moves after terminal special moves (e.g. resign/timeout)
-      if (cur.ply > 0 && !(cur.move instanceof Move)) return;
-      if (recordRef.current.append(move)) {
-        bump();
-      }
-    },
-    [bump, engine.batchProgress.running],
-  );
+      if (cur.ply > 0 && !(cur.move instanceof Move)) return false;
+      return rec.append(move);
+    });
+  };
 
-  const handleAddPvBranch = useCallback(
-    (candidate: LivePvCandidate) => {
-      if (engine.batchProgress.running) return;
-      const pvMoves = candidate.moves.map((m) => m.move);
-      if (pvMoves.length === 0) return;
-      const rec = recordRef.current;
-      const addedNodes: ImmutableNode[] = [];
-      for (const m of pvMoves.slice(0, 8)) {
-        if (!rec.append(m)) break;
-        addedNodes.push(rec.current);
-      }
-      if (addedNodes.length === 0) return;
+  const handleAddPvBranch = (candidate: LivePvCandidate) => {
+    if (engine.batchProgress.running) return;
+    const pvMoves = candidate.moves.map((m) => m.move);
+    if (pvMoves.length === 0) return;
+    const rec = recordStore.get();
+    const addedNodes: ImmutableNode[] = [];
+    for (const m of pvMoves.slice(0, 8)) {
+      if (!rec.append(m)) break;
+      addedNodes.push(rec.current);
+    }
+    if (addedNodes.length === 0) return;
 
-      const firstNode = addedNodes[0];
-      const lastNode = addedNodes[addedNodes.length - 1];
-      rec.gotoNode(firstNode);
+    const firstNode = addedNodes[0];
+    const lastNode = addedNodes[addedNodes.length - 1];
+    rec.gotoNode(firstNode);
 
-      // Seed the first branch move with the candidate's evaluation immediately
-      engine.setNodeAnalysis(firstNode, {
-        ply: firstNode.ply,
-        sfen: rec.position.sfen,
-        senteScore: candidate.senteScore,
-        senteScoreLabel: candidate.senteScoreLabel,
-        senteWinRate: candidate.senteWinRate,
-        depth: candidate.depth,
-        seldepth: candidate.seldepth,
-        nodes: candidate.nodes,
-        nps: candidate.nps,
-        bestMoveUsi: candidate.moves[1]?.usi ?? candidate.rawPv[1],
-        bestMoveText: candidate.moves[1]?.text,
-        pvText: candidate.moves
-          .slice(1)
-          .map((m) => m.text)
-          .join(' '),
-        pvUsi: candidate.rawPv.slice(1),
+    // Seed the first branch move with the candidate's evaluation immediately
+    engine.setNodeAnalysis(firstNode, {
+      ply: firstNode.ply,
+      sfen: rec.position.sfen,
+      senteScore: candidate.senteScore,
+      senteScoreLabel: candidate.senteScoreLabel,
+      senteWinRate: candidate.senteWinRate,
+      depth: candidate.depth,
+      seldepth: candidate.seldepth,
+      nodes: candidate.nodes,
+      nps: candidate.nps,
+      bestMoveUsi: candidate.moves[1]?.usi ?? candidate.rawPv[1],
+      bestMoveText: candidate.moves[1]?.text,
+      pvText: candidate.moves
+        .slice(1)
+        .map((m) => m.text)
+        .join(' '),
+      pvUsi: candidate.rawPv.slice(1),
+    });
+    setSnapshot(recordStore.snapshot());
+
+    // Auto-analyze the subsequent moves in the added branch in the background
+    if (addedNodes.length >= 2) {
+      void engine.startBatchAnalysis(rec, {
+        mode: 'movetime',
+        movetimeMs: 600,
+        depth: 10,
+        startPly: addedNodes[1].ply,
+        endPly: lastNode.ply,
+        followBoard: false,
       });
-      bump();
+    }
+  };
 
-      // Auto-analyze the subsequent moves in the added branch in the background
-      if (addedNodes.length >= 2) {
-        void engine.startBatchAnalysis(rec, {
-          mode: 'movetime',
-          movetimeMs: 600,
-          depth: 10,
-          startPly: addedNodes[1].ply,
-          endPly: lastNode.ply,
-          followBoard: false,
-        });
-      }
-    },
-    [bump, engine],
-  );
-
-  const handleToggleExploration = useCallback(() => {
+  const handleToggleExploration = () => {
     // When starting fresh exploration on a non-initial ply without existing candidates,
     // step back 1 ply to explore alternative moves to the currently selected move.
-    if (
-      !engine.isExploring &&
-      engine.candidates.length === 0 &&
-      recordRef.current.current.ply > 0
-    ) {
-      recordRef.current.goBack();
-      bump();
+    if (!engine.isExploring && engine.candidates.length === 0) {
+      tryMutateRecord((rec) => {
+        if (rec.current.ply <= 0) return false;
+        rec.goBack();
+        return true;
+      });
     }
     void engine.toggleExploration();
-  }, [bump, engine]);
+  };
 
-  const handleNewGame = useCallback(() => {
+  const handleNewGame = () => {
     void engine.stopExploration();
     void engine.stopBatchAnalysis();
     engine.clearAnalysis();
-    recordRef.current = new ShogiRecord();
+    setSnapshot(recordStore.replace(createInitialRecord()));
     setRecordId((v) => v + 1);
     setSourceLabel('新規平手局面');
     setSourceBaseName('shogi-analysis');
     setKifuError(null);
-    bump();
-  }, [bump, engine]);
+  };
 
-  const handleDownloadKif = useCallback(
-    (options: {
-      encoding: 'utf-8' | 'shift_jis';
-      includeComments: boolean;
-    }) => {
-      const kifText = buildAnnotatedKifText(
-        recordRef.current,
-        engine.analysisMap,
-        options.includeComments,
-      );
-      const { bytes, mimeType, extension } = encodeKifDownload(
-        kifText,
-        options.encoding,
-      );
-      const arrayBuffer = new ArrayBuffer(bytes.byteLength);
-      new Uint8Array(arrayBuffer).set(bytes);
-      const blob = new Blob([arrayBuffer], { type: mimeType });
-      const url = URL.createObjectURL(blob);
-      const a = document.createElement('a');
-      a.href = url;
-      a.download = `${sourceBaseName}-analyzed.${extension}`;
-      document.body.appendChild(a);
-      a.click();
-      a.remove();
-      setTimeout(() => URL.revokeObjectURL(url), 1000);
-    },
-    [engine.analysisMap, sourceBaseName],
-  );
+  const handleDownloadKif = (options: {
+    encoding: 'utf-8' | 'shift_jis';
+    includeComments: boolean;
+  }) => {
+    const kifText = buildAnnotatedKifText(
+      recordStore.get(),
+      engine.analysisMap,
+      options.includeComments,
+    );
+    const { bytes, mimeType, extension } = encodeKifDownload(
+      kifText,
+      options.encoding,
+    );
+    const arrayBuffer = new ArrayBuffer(bytes.byteLength);
+    new Uint8Array(arrayBuffer).set(bytes);
+    const blob = new Blob([arrayBuffer], { type: mimeType });
+    const url = URL.createObjectURL(blob);
+    const a = document.createElement('a');
+    a.href = url;
+    a.download = `${sourceBaseName}-analyzed.${extension}`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 1000);
+  };
+
+  const onWindowKeyDown = useEffectEvent((e: KeyboardEvent) => {
+    if (pasteModalOpen) {
+      if (e.key === 'Escape') {
+        setPasteModalOpen(false);
+      }
+      return;
+    }
+    const target = e.target as HTMLElement | null;
+    if (
+      target &&
+      (target.tagName === 'INPUT' ||
+        target.tagName === 'TEXTAREA' ||
+        target.tagName === 'SELECT')
+    ) {
+      return;
+    }
+    if (e.key === 'ArrowLeft') {
+      e.preventDefault();
+      handleGoBack();
+    } else if (e.key === 'ArrowRight') {
+      e.preventDefault();
+      handleGoForward();
+    } else if (e.key === 'Home') {
+      e.preventDefault();
+      handleGoFirst();
+    } else if (e.key === 'End') {
+      e.preventDefault();
+      handleGoLast();
+    } else if (e.key === 'f' || e.key === 'F') {
+      setFlipped((v) => !v);
+    }
+  });
 
   // Keyboard shortcuts
   useEffect(() => {
-    const onKeyDown = (e: KeyboardEvent) => {
-      if (pasteModalOpen) {
-        if (e.key === 'Escape') {
-          setPasteModalOpen(false);
-        }
-        return;
-      }
-      const target = e.target as HTMLElement | null;
-      if (
-        target &&
-        (target.tagName === 'INPUT' ||
-          target.tagName === 'TEXTAREA' ||
-          target.tagName === 'SELECT')
-      ) {
-        return;
-      }
-      if (e.key === 'ArrowLeft') {
-        e.preventDefault();
-        handleGoBack();
-      } else if (e.key === 'ArrowRight') {
-        e.preventDefault();
-        handleGoForward();
-      } else if (e.key === 'Home') {
-        e.preventDefault();
-        handleGoFirst();
-      } else if (e.key === 'End') {
-        e.preventDefault();
-        handleGoLast();
-      } else if (e.key === 'f' || e.key === 'F') {
-        setFlipped((v) => !v);
-      }
-    };
-    window.addEventListener('keydown', onKeyDown);
-    return () => window.removeEventListener('keydown', onKeyDown);
-  }, [
-    handleGoBack,
-    handleGoFirst,
-    handleGoForward,
-    handleGoLast,
-    pasteModalOpen,
-  ]);
+    window.addEventListener('keydown', onWindowKeyDown);
+    return () => window.removeEventListener('keydown', onWindowKeyDown);
+  }, []);
 
   const isIsolated =
     typeof globalThis !== 'undefined' &&
     Boolean(globalThis.crossOriginIsolated);
-  const blackName = getBlackPlayerName(record.metadata)?.trim() || '先手';
-  const whiteName = getWhitePlayerName(record.metadata)?.trim() || '後手';
-  const tournament = record.metadata.getStandardMetadata(
-    RecordMetadataKey.TOURNAMENT,
-  );
   const topCandidate = engine.candidates[0];
   const currentPlyAnalysis = engine.analysisMap.get(currentNode);
   const prevPlyAnalysis = currentNode.prev
@@ -579,7 +624,7 @@ export function App() {
           batchProgress={engine.batchProgress}
           engineBusyInit={isEngineBusyInit}
           onStartBatch={(opts) =>
-            void engine.startBatchAnalysis(recordRef.current, opts)
+            void engine.startBatchAnalysis(recordStore.get(), opts)
           }
           onStopBatch={() => void engine.stopBatchAnalysis()}
           onClearAnalysis={engine.clearAnalysis}

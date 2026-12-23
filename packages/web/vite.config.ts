@@ -1,5 +1,6 @@
+import babel from '@rolldown/plugin-babel';
 import tailwindcss from '@tailwindcss/vite';
-import react from '@vitejs/plugin-react';
+import react, { reactCompilerPreset } from '@vitejs/plugin-react';
 import { defineConfig } from 'vite';
 
 const crossOriginIsolationHeaders = {
@@ -22,7 +23,7 @@ const apiProxy = {
 export default defineConfig(() => {
   const isRemote = process.env.VITE_ENGINE_MODE === 'remote';
   return {
-    plugins: [react(), tailwindcss()],
+    plugins: [react(), babel({ presets: [reactCompilerPreset()] }), tailwindcss()],
     server: {
       headers: isRemote ? undefined : crossOriginIsolationHeaders,
       proxy: apiProxy,

@@ -1,5 +1,5 @@
 import { Activity } from 'lucide-react';
-import { useMemo, useState } from 'react';
+import { useState } from 'react';
 import type { ImmutableNode } from 'tsshogi';
 import {
   assessMove,
@@ -42,56 +42,47 @@ export function EvaluationGraph({
 
   const maxPly = Math.max(0, moves.length - 1);
   const scaleMaxPly = Math.max(1, maxPly);
-  const summary = useMemo(
-    () => summarizeAnalysis(moves, analysisMap),
-    [analysisMap, moves],
-  );
+  const summary = summarizeAnalysis(moves, analysisMap);
 
-  const points = useMemo(() => {
-    return moves.map((node, idx) => {
-      const analysis = analysisMap.get(node);
-      const prevAnalysis =
-        idx > 0 ? analysisMap.get(moves[idx - 1]) : undefined;
-      const assessment = assessMove(prevAnalysis, analysis, node);
-      const x = PAD_LEFT + (idx / scaleMaxPly) * PLOT_W;
+  const points = moves.map((node, idx) => {
+    const analysis = analysisMap.get(node);
+    const prevAnalysis = idx > 0 ? analysisMap.get(moves[idx - 1]) : undefined;
+    const assessment = assessMove(prevAnalysis, analysis, node);
+    const x = PAD_LEFT + (idx / scaleMaxPly) * PLOT_W;
 
-      let y: number | null = null;
-      if (analysis) {
-        if (mode === 'winrate') {
-          y = PAD_TOP + ((100 - analysis.senteWinRate) / 100) * PLOT_H;
-        } else {
-          const cp = scoreToClampedCp(analysis.senteScore, CP_LIMIT);
-          y = PAD_TOP + ((CP_LIMIT - cp) / (CP_LIMIT * 2)) * PLOT_H;
-        }
-      }
-
-      return {
-        node,
-        ply: node.ply,
-        x,
-        y,
-        analysis,
-        prevAnalysis,
-        assessment,
-      };
-    });
-  }, [analysisMap, mode, moves, scaleMaxPly]);
-
-  // Build contiguous polyline segments for analyzed plies
-  const segments = useMemo(() => {
-    const result: Array<Array<{ x: number; y: number }>> = [];
-    let current: Array<{ x: number; y: number }> = [];
-    for (const pt of points) {
-      if (pt.y !== null) {
-        current.push({ x: pt.x, y: pt.y });
-      } else if (current.length > 0) {
-        result.push(current);
-        current = [];
+    let y: number | null = null;
+    if (analysis) {
+      if (mode === 'winrate') {
+        y = PAD_TOP + ((100 - analysis.senteWinRate) / 100) * PLOT_H;
+      } else {
+        const cp = scoreToClampedCp(analysis.senteScore, CP_LIMIT);
+        y = PAD_TOP + ((CP_LIMIT - cp) / (CP_LIMIT * 2)) * PLOT_H;
       }
     }
-    if (current.length > 0) result.push(current);
-    return result;
-  }, [points]);
+
+    return {
+      node,
+      ply: node.ply,
+      x,
+      y,
+      analysis,
+      prevAnalysis,
+      assessment,
+    };
+  });
+
+  // Build contiguous polyline segments for analyzed plies
+  const segments: Array<Array<{ x: number; y: number }>> = [];
+  let currentSegment: Array<{ x: number; y: number }> = [];
+  for (const pt of points) {
+    if (pt.y !== null) {
+      currentSegment.push({ x: pt.x, y: pt.y });
+    } else if (currentSegment.length > 0) {
+      segments.push(currentSegment);
+      currentSegment = [];
+    }
+  }
+  if (currentSegment.length > 0) segments.push(currentSegment);
 
   const midY = PAD_TOP + PLOT_H / 2;
   const activePoint = points.find((p) => p.ply === currentPly);
